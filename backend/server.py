@@ -1,7 +1,9 @@
-"""JSON HTTP API. Only local demo use; do not expose this dev server publicly."""
+"""JSON HTTP API. Supports local dev server and Vercel Python serverless handler."""
 import hashlib
+import hmac
 import json
 import logging
+import os
 import re
 import secrets
 import sqlite3
@@ -17,6 +19,7 @@ from .database import (DEFAULT_DB, DEFAULT_REGISTER_ROLE, camera_dict,
                        user_profile)
 
 LOG = logging.getLogger('transitin.api')
+VERCEL_SECRET = os.getenv('SESSION_SECRET', 'transitin-vercel-demo-secret').encode('utf-8')
 
 
 class APIError(Exception):
@@ -24,24 +27,41 @@ class APIError(Exception):
         self.status, self.message = status, message
 
 
+class ServerState:
+    def __init__(self, db_path=DEFAULT_DB, allowed_origins=None, allow_same_host=False):
+        initialize(db_path)
+        self.db_path = db_path
+        self.allowed_origins = set(allowed_origins or [])
+        self.allow_same_host = allow_same_host
+        self.simulation_time = datetime.now(timezone.utc)
+        self.attempts = {}
+        self.attempts_lock = threading.Lock()
+
+
 class APIServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, db_path=DEFAULT_DB, allowed_origins=None):
-        initialize(db_path)
-        self.db_path = db_path
-        self.allowed_origins = set(allowed_origins or [])
-        self.simulation_time = datetime.now(timezone.utc)
-        self.attempts = {}
-        self.attempts_lock = threading.Lock()
+        state = ServerState(db_path, allowed_origins)
+        self.db_path = state.db_path
+        self.allowed_origins = state.allowed_origins
+        self.allow_same_host = state.allow_same_host
+        self.simulation_time = state.simulation_time
+        self.attempts = state.attempts
+        self.attempts_lock = state.attempts_lock
         super().__init__(address, APIHandler)
 
 
 class APIHandler(BaseHTTPRequestHandler):
     server_version = 'TransitInAPI/1.0'
 
+    @property
+    def ctx(self):
+        return getattr(self, '_ctx', None) or self.server
+
     def log_message(self, fmt, *args):
-        LOG.info('%s %s', self.address_string(), fmt % args)
+        client = self.client_address[0] if self.client_address else '-'
+        LOG.info('%s %s', client, fmt % args)
 
     def respond(self, status, data, cookie=None):
         body = json.dumps(data, ensure_ascii=False).encode('utf-8')
@@ -51,15 +71,26 @@ class APIHandler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         if cookie:
+            if self.headers.get('X-Forwarded-Proto') == 'https' and 'Secure' not in cookie:
+                cookie += '; Secure'
             self.send_header('Set-Cookie', cookie)
         self.end_headers()
         self.wfile.write(body)
+
+    def _origin_allowed(self, origin):
+        if origin in self.ctx.allowed_origins:
+            return True
+        if self.ctx.allow_same_host:
+            host = self.headers.get('Host', '')
+            if host and origin in (f'https://{host}', f'http://{host}'):
+                return True
+        return False
 
     def json_body(self):
         if self.headers.get('X-TransitIn-Client') != 'web':
             raise APIError(403, 'Header klien tidak valid.')
         origin = self.headers.get('Origin')
-        if origin and origin not in self.server.allowed_origins:
+        if origin and not self._origin_allowed(origin):
             raise APIError(403, 'Origin tidak diizinkan.')
         if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
             raise APIError(415, 'Gunakan Content-Type application/json.')
@@ -92,11 +123,33 @@ class APIHandler(BaseHTTPRequestHandler):
         except Exception:
             return ''
 
+    def _verify_stateless_token(self, token):
+        parts = token.split('.')
+        if len(parts) != 4:
+            return None
+        nonce, admin_id_s, expires_s, sig = parts
+        payload = f'{nonce}.{admin_id_s}.{expires_s}'.encode('utf-8')
+        expected = hmac.new(VERCEL_SECRET, payload, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        try:
+            if int(expires_s) <= time.time():
+                return None
+            return int(admin_id_s)
+        except ValueError:
+            return None
+
     def admin(self, db):
-        token_hash = hashlib.sha256(self.session_token().encode()).hexdigest()
+        raw_token = self.session_token()
+        token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
         row = db.execute('''SELECT a.id,a.name,a.email,a.role,a.nim,a.refresh_seconds
             FROM sessions s JOIN admins a ON a.id=s.admin_id
             WHERE s.token_hash=? AND s.expires_at>?''', (token_hash, time.time())).fetchone()
+        if not row and os.getenv('VERCEL'):
+            admin_id = self._verify_stateless_token(raw_token)
+            if admin_id is not None:
+                row = db.execute('SELECT id,name,email,role,nim,refresh_seconds FROM admins WHERE id=?',
+                                 (admin_id,)).fetchone()
         if not row:
             raise APIError(401, 'Sesi berakhir. Silakan masuk kembali.')
         return user_profile(row)
@@ -106,13 +159,14 @@ class APIHandler(BaseHTTPRequestHandler):
             raise APIError(403, 'Akses ditolak. Peran Anda tidak memiliki izin untuk fitur ini.')
 
     def rate_limit(self, action, limit=8):
-        key = (self.client_address[0], action)
-        with self.server.attempts_lock:
+        ip = self.client_address[0] if self.client_address else self.headers.get('X-Forwarded-For', 'vercel')
+        key = (ip, action)
+        with self.ctx.attempts_lock:
             now = time.monotonic()
-            times = [t for t in self.server.attempts.get(key, []) if now-t < 60]
+            times = [t for t in self.ctx.attempts.get(key, []) if now-t < 60]
             if len(times) >= limit:
                 raise APIError(429, 'Terlalu banyak percobaan. Coba lagi setelah 1 menit.')
-            self.server.attempts[key] = times + [now]
+            self.ctx.attempts[key] = times + [now]
 
     def do_GET(self):
         self.dispatch('GET')
@@ -132,7 +186,9 @@ class APIHandler(BaseHTTPRequestHandler):
             if method == 'GET' and path == '/api/health':
                 return self.respond(200, {'status':'ok','service':'TransitIn HTTP API','mode':'simulation'})
             body = self.json_body() if method == 'POST' else {}
-            with connect(self.server.db_path) as db:
+            if not os.path.exists(self.ctx.db_path):
+                initialize(self.ctx.db_path)
+            with connect(self.ctx.db_path) as db:
                 if method == 'POST' and path == '/api/register':
                     self.rate_limit('register', 5)
                     return self.register(db, body)
@@ -169,7 +225,7 @@ class APIHandler(BaseHTTPRequestHandler):
                     if not row:
                         raise APIError(400, 'Periode tidak valid.')
                     payload = {'metrics':dict(row), 'sample':True,
-                               'updated_at':self.server.simulation_time.isoformat()}
+                               'updated_at':self.ctx.simulation_time.isoformat()}
                     if 'cameras' in current['permissions']:
                         counts = db.execute('SELECT count(*) total, sum(online) online FROM cameras').fetchone()
                         payload['cctv'] = dict(counts)
@@ -184,7 +240,7 @@ class APIHandler(BaseHTTPRequestHandler):
                 if method == 'GET' and (path == '/api/cameras' or path.startswith('/api/cameras/')):
                     self.require_permission(current, 'cameras')
                     rows = db.execute('''SELECT c.*,s.name station FROM cameras c JOIN stations s ON s.id=c.station_id ORDER BY c.id''')
-                    cameras = [camera_dict(r,self.server.simulation_time) for r in rows]
+                    cameras = [camera_dict(r,self.ctx.simulation_time) for r in rows]
                     if path != '/api/cameras':
                         camera = next((c for c in cameras if c['id'] == path.split('/')[-1]),None)
                         if not camera:
@@ -202,7 +258,7 @@ class APIHandler(BaseHTTPRequestHandler):
                         station = dict(row)
                         camera = db.execute('SELECT * FROM cameras WHERE station_id=? ORDER BY id LIMIT 1',(row['id'],)).fetchone()
                         station['camera_id'] = camera['id'] if camera else None
-                        station['density'] = camera_dict(camera,self.server.simulation_time)['density'] if camera else 'Tidak tersedia'
+                        station['density'] = camera_dict(camera,self.ctx.simulation_time)['density'] if camera else 'Tidak tersedia'
                         station['scope'] = 'Area kamera contoh; bukan total stasiun'
                         stations.append(station)
                     return self.respond(200, {'items':stations, 'sample':True})
@@ -273,11 +329,18 @@ class APIHandler(BaseHTTPRequestHandler):
         valid = check_password(password,row['password_hash'] if row else fallback)
         if not row or not valid:
             raise APIError(401,'Email atau kata sandi tidak sesuai.')
-        token = secrets.token_urlsafe(32)
         duration = 7*86400 if body.get('remember') is True else 8*3600
+        expires_at = int(time.time()) + duration
+        if os.getenv('VERCEL'):
+            nonce = secrets.token_hex(16)
+            payload = f'{nonce}.{row["id"]}.{expires_at}'.encode('utf-8')
+            sig = hmac.new(VERCEL_SECRET, payload, hashlib.sha256).hexdigest()
+            token = f'{nonce}.{row["id"]}.{expires_at}.{sig}'
+        else:
+            token = secrets.token_urlsafe(32)
         db.execute('DELETE FROM sessions WHERE expires_at<=?',(time.time(),))
         db.execute('INSERT INTO sessions VALUES (?,?,?)',
-                   (hashlib.sha256(token.encode()).hexdigest(),row['id'],time.time()+duration))
+                   (hashlib.sha256(token.encode()).hexdigest(),row['id'],expires_at))
         db.commit()
         cookie = f'transitin_session={token}; HttpOnly; SameSite=Lax; Path=/'
         if body.get('remember') is True:

@@ -12,7 +12,8 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-DEFAULT_DB = Path(__file__).parent / 'data' / 'transitin.sqlite3'
+DEFAULT_DB = (Path('/tmp/transitin.sqlite3') if os.getenv('VERCEL')
+              else Path(__file__).parent / 'data' / 'transitin.sqlite3')
 DEMO_EMAIL = 'admin@transitin.id'
 DEMO_PASSWORD = 'sandi123'
 DEMO_INVITATION = 'TRANSITIN-ADM-2025'

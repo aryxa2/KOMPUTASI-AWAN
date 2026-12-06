@@ -189,6 +189,62 @@ class HTTPIntegrationTests(unittest.TestCase):
             db.execute('UPDATE sessions SET expires_at=0 WHERE token_hash=?',(hashlib.sha256(token.encode()).hexdigest(),))
         self.assertEqual(self.request('/api/dashboard')[0],401)
 
+    def test_vercel_serverless_handler_and_stateless_fallback(self):
+        import os
+        from http.server import HTTPServer
+        from api.index import handler
+        serverless_db = Path(self.temp.name) / 'vercel_test.sqlite3'
+        original_ctx = handler._ctx
+        handler._ctx = type(original_ctx)(serverless_db, allow_same_host=True)
+        srv = HTTPServer(('127.0.0.1', 0), handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        prev_vercel = os.environ.get('VERCEL')
+        os.environ['VERCEL'] = '1'
+        try:
+            port = srv.server_port
+            conn = http.client.HTTPConnection('127.0.0.1', port)
+            conn.request('POST', '/api/login', json.dumps({'email':'dafa@transitin.id','password':'sandi123'}), {
+                'Content-Type': 'application/json',
+                'X-TransitIn-Client': 'web',
+                'Host': 'komputasi-awan-drab.vercel.app',
+                'Origin': 'https://komputasi-awan-drab.vercel.app',
+                'X-Forwarded-Proto': 'https',
+            })
+            res = conn.getresponse()
+            res.read()
+            self.assertEqual(res.status, 200)
+            cookie_hdr = res.getheader('Set-Cookie')
+            self.assertIn('Secure', cookie_hdr)
+            cookie = cookie_hdr.split(';')[0]
+            conn.close()
+
+            # Simulate cold-start / different container by clearing sessions table
+            with connect(serverless_db) as db:
+                db.execute('DELETE FROM sessions')
+
+            conn = http.client.HTTPConnection('127.0.0.1', port)
+            conn.request('GET', '/api/schedules', headers={'Cookie': cookie})
+            res = conn.getresponse()
+            self.assertEqual(res.status, 200)
+            res.read()
+            conn.close()
+
+            conn = http.client.HTTPConnection('127.0.0.1', port)
+            conn.request('GET', '/api/cameras', headers={'Cookie': cookie})
+            res = conn.getresponse()
+            self.assertEqual(res.status, 403)
+            res.read()
+            conn.close()
+        finally:
+            if prev_vercel is None:
+                os.environ.pop('VERCEL', None)
+            else:
+                os.environ['VERCEL'] = prev_vercel
+            handler._ctx = original_ctx
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

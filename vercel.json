@@ -2,6 +2,7 @@
   "buildCommand": "",
   "outputDirectory": "frontend",
   "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index.py" },
     { "source": "/tim", "destination": "/index.html" },
     { "source": "/login", "destination": "/index.html" },
     { "source": "/register", "destination": "/index.html" },
