@@ -121,48 +121,6 @@ py -3 -m unittest discover -s tests -v
 
 Tes memakai database sementara dan server HTTP di port acak; tidak mengubah database aplikasi. Sebelas tes mencakup login/logout, sesi kedaluwarsa, registrasi/persistensi, validasi, proteksi endpoint, HTTP proxy, filter, rate limit, dan pengaturan.
 
-## Unggah source ke GitHub
-
-Simpan **frontend dan backend dalam satu repository**. GitHub pada tugas ini menyimpan kode; tidak berarti backend Python dijalankan oleh GitHub Pages.
-
-1. Buat repository kosong bernama misalnya `transitin-awan-fe-be` pada akun GitHub Anda. Jangan menambahkan README dari GitHub karena sudah tersedia di proyek.
-2. Buka PowerShell di folder proyek. Pastikan Git sudah terpasang dan identitas Git Anda sudah diatur.
-3. Jalankan perintah berikut setelah mengganti URL dengan repository Anda:
-
-```powershell
-git init
-git add .
-git commit -m "Implement TransitIn frontend and HTTP backend"
-git branch -M main
-git remote add origin https://github.com/USERNAME/transitin-awan-fe-be.git
-git push -u origin main
-```
-
-Selesaikan login GitHub bila diminta. Jangan memasukkan password atau token ke source code. `.gitignore` mengecualikan database, sesi, `.env`, cache, dan ZIP.
-
-Alternatif apabila GitHub CLI sudah terpasang dan login: setelah commit lokal, gunakan `gh repo create transitin-awan-fe-be --private --source . --remote origin --push`. Berikan akses dosen atau sesuaikan visibilitas repository dengan aturan kelas.
-
-## Deploy frontend ke Vercel
-
-Proyek sudah menyertakan [vercel.json](vercel.json) dengan `outputDirectory: "frontend"` dan aturan rewrite untuk `/tim`, `/login`, `/register`, dan `/dashboard` agar URL langsung maupun refresh halaman berjalan normal.
-
-1. Push repository ke GitHub.
-2. Buka [Vercel](https://vercel.com), klik **Add New… → Project**, lalu pilih repository GitHub proyek ini.
-3. Biarkan pengaturan build default (Framework Preset: **Other**, karena `vercel.json` sudah mengarahkan output ke folder `frontend`).
-4. Klik **Deploy**. Setelah selesai, halaman `/tim` dapat dibuka langsung tanpa login, dan fitur **Pratinjau role** dapat digunakan untuk memeriksa tampilan tiap role menggunakan data simulasi tanpa backend lokal.
-
-## ZIP untuk LMS
-
-ZIP yang diberikan sudah berisi source frontend/backend, aset, tes, `vercel.json`, dan dokumentasi. Setelah mengedit, buat ulang:
-
-```powershell
-py -3 make_zip.py
-```
-
-Hasil `TransitIn_Tugas12_FE_BE.zip` berada di folder induk proyek. Unggah ZIP ini ke LMS dan lampirkan tautan repository serta URL Vercel sesuai kolom pengumpulan. Jangan mengumpulkan hanya screenshot atau tautan website.
-
-## Kredit
-
-Desain mengacu pada tiga screenshot pengguna. Logo SVG dan implementasi dibuat untuk proyek ini. Ilustrasi stasiun dibuat secara generatif sebagai placeholder simulasi. Font Inter menggunakan SIL Open Font License; lihat `frontend/assets/Inter-LICENSE.txt`. Seluruh aset lokal, sehingga demonstrasi tidak bergantung CDN.
+Note untuk dependencies: proyek memakai modul bawaan, sehingga daftar dependensi JS kosong dan requirements.txt hanya berisi komentar #Tidak ada dependensi Python eksternal.
 
 Referensi teknologi: [Python http.server](https://docs.python.org/3/library/http.server.html), [Python sqlite3](https://docs.python.org/3/library/sqlite3.html), [Fetch API](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch).
