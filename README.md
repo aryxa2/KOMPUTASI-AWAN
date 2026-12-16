@@ -1,4 +1,4 @@
-# TransitIn Admin — Tugas 12
+# TransitIn Admin - Tugas 12
 
 **KOMPUTASI AWAN DAN TERDISTRIBUSI - ARSITEKTUR KOMPUTASI AWAN**
 
